@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CSV to Markdown Table</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; padding: 24px; max-width: 900px; margin-inline: auto; line-height: 1.5; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  p.sub { color: gray; margin: 0 0 20px; }
+  label { font-weight: 600; display: block; margin: 14px 0 6px; }
+  textarea { width: 100%; min-height: 160px; padding: 10px; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; border: 1px solid #888; border-radius: 8px; resize: vertical; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 12px 0; }
+  .row select, .row input[type="text"] { padding: 6px 8px; border: 1px solid #888; border-radius: 6px; }
+  button { padding: 8px 16px; border: 0; border-radius: 8px; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }
+  button.secondary { background: #e5e7eb; color: #111; }
+  button:hover { opacity: .9; }
+  #drop { border: 2px dashed #888; border-radius: 8px; padding: 18px; text-align: center; color: gray; margin-top: 12px; }
+  #drop.over { border-color: #2563eb; color: #2563eb; }
+  pre { background: #f3f4f6; color: #111; padding: 12px; border-radius: 8px; overflow-x: auto; white-space: pre; font-size: 13px; }
+  @media (prefers-color-scheme: dark) { pre { background: #1f2937; color: #e5e7eb; } }
+  table.preview { border-collapse: collapse; width: 100%; margin-top: 8px; }
+  table.preview th, table.preview td { border: 1px solid #888; padding: 6px 10px; text-align: left; }
+  .status { color: #dc2626; min-height: 1.2em; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h1>CSV to Markdown Table</h1>
+<p class="sub">Paste CSV, or drop a <code>.csv</code> file. Get a copy-ready Markdown table with a live preview.</p>
+
+<label for="input">CSV input</label>
+<textarea id="input" placeholder="name,age,city&#10;Ada,36,London&#10;Grace,28,New York" spellcheck="false"></textarea>
+
+<div id="drop">Drop a .csv file here</div>
+
+<div class="row">
+  <label style="margin:0">Alignment
+    <select id="align">
+      <option value="left">Left</option>
+      <option value="center">Center</option>
+      <option value="right">Right</option>
+    </select>
+  </label>
+  <label style="margin:0"><input type="checkbox" id="header" checked> First row is header</label>
+  <button id="convert">Convert</button>
+  <button id="copy" class="secondary">Copy Markdown</button>
+  <button id="download" class="secondary">Download .md</button>
+</div>
+
+<div class="status" id="status"></div>
+
+<label for="output">Markdown output</label>
+<pre id="output">(output will appear here)</pre>
+
+<h2>Preview</h2>
+<div id="preview"><p style="color:gray">Nothing to preview yet.</p></div>
+
+<script>
+"use strict";
+
+// Minimal CSV parser: handles quoted fields, embedded commas, doubled
+// quotes and newlines inside quotes. No dependencies.
+function parseCSV(text) {
+  const rows = [];
+  let row = [], field = "", inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQuotes) {
+      if (c === '"') {
+        if (text[i + 1] === '"') { field += '"'; i++; }
+        else { inQuotes = false; }
+      } else { field += c; }
+    } else if (c === '"') {
+      inQuotes = true;
+    } else if (c === ',') {
+      row.push(field); field = "";
+    } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(field); field = "";
+      rows.push(row); row = [];
+    } else {
+      field += c;
+    }
+  }
+  if (field !== "" || row.length) { row.push(field); rows.push(row); }
+  // Drop trailing empty rows (e.g. a final newline).
+  while (rows.length && rows[rows.length - 1].every(cell => cell === "")) rows.pop();
+  return rows;
+}
+
+function escapeCell(cell) {
+  return String(cell).replace(/\|/g, "\\|").replace(/\n/g, "<br>");
+}
+
+function toMarkdown(rows, hasHeader, align) {
+  if (!rows.length) return "";
+  const width = Math.max(...rows.map(r => r.length));
+  const norm = rows.map(r => {
+    const copy = r.slice();
+    while (copy.length < width) copy.push("");
+    return copy;
+  });
+  const marker = { left: ":---", center: ":---:", right: "---:" }[align] || ":---";
+  const lines = [];
+  const start = hasHeader ? 1 : 0;
+  if (hasHeader) {
+    lines.push("| " + norm[0].map(escapeCell).join(" | ") + " |");
+    lines.push("| " + norm[0].map(() => marker).join(" | ") + " |");
+  } else {
+    lines.push("| " + norm[0].map(() => marker).join(" | ") + " |");
+  }
+  for (let i = start; i < norm.length; i++) {
+    lines.push("| " + norm[i].map(escapeCell).join(" | ") + " |");
+  }
+  return lines.join("\n");
+}
+
+function renderPreview(rows, hasHeader) {
+  const host = document.getElementById("preview");
+  if (!rows.length) { host.innerHTML = "<p style='color:gray'>Nothing to preview yet.</p>"; return; }
+  const table = document.createElement("table");
+  table.className = "preview";
+  const start = hasHeader ? 1 : 0;
+  if (hasHeader) {
+    const thead = document.createElement("thead");
+    const tr = document.createElement("tr");
+    rows[0].forEach(cell => { const th = document.createElement("th"); th.textContent = cell; tr.appendChild(th); });
+    thead.appendChild(tr); table.appendChild(thead);
+  }
+  const tbody = document.createElement("tbody");
+  for (let i = start; i < rows.length; i++) {
+    const tr = document.createElement("tr");
+    rows[i].forEach(cell => { const td = document.createElement("td"); td.textContent = cell; tr.appendChild(td); });
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  host.replaceChildren(table);
+}
+
+const input = document.getElementById("input");
+const output = document.getElementById("output");
+const status = document.getElementById("status");
+let lastMarkdown = "";
+
+function convert() {
+  status.textContent = "";
+  const text = input.value.trim();
+  if (!text) {
+    output.textContent = "(output will appear here)";
+    document.getElementById("preview").innerHTML = "<p style='color:gray'>Nothing to preview yet.</p>";
+    lastMarkdown = "";
+    return;
+  }
+  try {
+    const rows = parseCSV(text);
+    if (!rows.length) throw new Error("No rows found.");
+    lastMarkdown = toMarkdown(rows, document.getElementById("header").checked, document.getElementById("align").value);
+    output.textContent = lastMarkdown;
+    renderPreview(rows, document.getElementById("header").checked);
+  } catch (err) {
+    status.textContent = "Could not parse CSV: " + err.message;
+  }
+}
+
+document.getElementById("convert").addEventListener("click", convert);
+document.getElementById("align").addEventListener("change", convert);
+document.getElementById("header").addEventListener("change", convert);
+
+document.getElementById("copy").addEventListener("click", async () => {
+  if (!lastMarkdown) { status.textContent = "Nothing to copy yet — convert some CSV first."; return; }
+  try {
+    await navigator.clipboard.writeText(lastMarkdown);
+    status.textContent = "Copied to clipboard.";
+  } catch (err) {
+    status.textContent = "Copy failed: " + err.message;
+  }
+});
+
+document.getElementById("download").addEventListener("click", () => {
+  if (!lastMarkdown) { status.textContent = "Nothing to download yet — convert some CSV first."; return; }
+  const blob = new Blob([lastMarkdown + "\n"], { type: "text/markdown" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "table.md";
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+
+// Drag & drop a .csv file.
+const drop = document.getElementById("drop");
+["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", async e => {
+  const file = e.dataTransfer.files[0];
+  if (!file) return;
+  if (!/\.csv$/i.test(file.name) && file.type !== "text/csv") {
+    status.textContent = "Please drop a .csv file.";
+    return;
+  }
+  input.value = await file.text();
+  convert();
+});
+
+// Convert the sample on first load so the page is not empty.
+input.value = "name,age,city\nAda,36,London\nGrace,28,\"New York, NY\"\nAlan,41,\"San Francisco\"";
+convert();
+</script>
+</body>
+</html>
